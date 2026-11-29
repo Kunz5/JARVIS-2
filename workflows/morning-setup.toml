@@ -1,0 +1,35 @@
+name = "Morning setup"
+description = "Open the browser, calendar and mail, then report system health."
+trusted = true
+
+# Uncomment to run automatically on weekdays at 08:00.
+# [[triggers]]
+# type = "schedule"
+# daily = "08:00"
+# days = ["mon", "tue", "wed", "thu", "fri"]
+
+[[steps]]
+id = "browser"
+title = "Launch the browser"
+tool = "app_launch"
+args = { name = "Google Chrome" }
+on_failure = "continue"
+
+[[steps]]
+id = "calendar"
+title = "Open calendar"
+tool = "url_open"
+args = { url = "https://calendar.google.com" }
+on_failure = "continue"
+
+[[steps]]
+id = "mail"
+title = "Open mail"
+tool = "url_open"
+args = { url = "https://mail.google.com" }
+on_failure = "continue"
+
+[[steps]]
+id = "health"
+title = "Check system health"
+tool = "system_overview"

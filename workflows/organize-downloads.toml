@@ -1,0 +1,23 @@
+name = "Organize Downloads"
+description = "Sort loose files into category folders. Shows the plan and asks before moving anything."
+trusted = false
+
+[inputs]
+folder = "${env.downloads}"
+
+# Step 1 only looks. Nothing changes on disk.
+[[steps]]
+id = "plan"
+title = "Plan the organisation"
+tool = "folder_organize_plan"
+args = { folder = "${inputs.folder}" }
+
+# Step 2 moves files, so JARVIS pauses here and shows you every move for approval.
+# Nothing is deleted or overwritten, and the batch can be undone from Activity.
+[[steps]]
+id = "apply"
+title = "Move the files"
+tool = "file_batch_move"
+needs = ["plan"]
+when = "${steps.plan.output.file_count} > 0"
+args = { moves = "${steps.plan.output.moves}" }

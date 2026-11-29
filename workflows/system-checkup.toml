@@ -1,0 +1,15 @@
+name = "System checkup"
+description = "Collect performance, storage and crash diagnostics into one report."
+trusted = true
+
+[[steps]]
+id = "diagnose"
+title = "Gather diagnostics"
+tool = "system_diagnose"
+args = { concern = "general" }
+
+[[steps]]
+id = "startup"
+title = "List startup programs"
+tool = "system_startup"
+on_failure = "continue"

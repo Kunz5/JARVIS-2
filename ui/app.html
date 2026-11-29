@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>JARVIS</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="Sections">
+    <div class="brand" id="brand"></div>
+    <div id="nav" class="nav"></div>
+    <div class="side-foot" id="sideFoot"></div>
+  </nav>
+  <div class="main">
+    <header class="top">
+      <h1 id="title">Command</h1>
+      <div class="top-right">
+        <span id="summary" class="summary"></span>
+        <button id="power" class="switch" role="switch" aria-checked="true" aria-label="JARVIS master switch">
+          <span class="label" id="powerLabel">ON</span><span class="track"><span class="thumb"></span></span>
+        </button>
+      </div>
+    </header>
+    <div id="banner" class="banner" hidden></div>
+    <section id="page" class="page"></section>
+  </div>
+</div>
+<div id="boot" class="boot" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<script src="shared.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

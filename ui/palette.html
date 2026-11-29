@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>JARVIS Palette</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="palette.css">
+</head>
+<body>
+<div class="palette" id="palette">
+  <header class="bar">
+    <span class="lead" id="lead"></span>
+    <input id="q" type="text" spellcheck="false" autocomplete="off" placeholder="Tell me what you need" aria-label="Command">
+    <button class="micbtn" id="mic" title="Talk to JARVIS" aria-label="Talk to JARVIS"></button>
+    <button class="power" id="power" title="Master switch" aria-label="Master switch"><i></i><span id="powerText">On</span></button>
+  </header>
+  <main id="list" class="list" role="listbox" aria-label="Suggestions"></main>
+  <main id="result" class="result" hidden></main>
+  <footer class="foot">
+    <span id="status" class="status"></span>
+    <span class="hints" id="hints"></span>
+  </footer>
+</div>
+<script src="shared.js"></script>
+<script src="palette.js"></script>
+</body>
+</html>
