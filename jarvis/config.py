@@ -52,7 +52,7 @@ def defaults() -> dict[str, Any]:
         },
         "ai": {
             "enabled": True,
-            "order": ["groq", "gemini", "openrouter", "mistral", "nvidia", "sambanova"],   # free tiers only; Cerebras left out (no free tier for this user)
+            "order": ["groq", "gemini", "nvidia", "openrouter"],   # free tiers only; Cerebras left out (no free tier for this user)
             "request_timeout_s": 45,
             "max_tool_rounds": 14,
             "providers": {
