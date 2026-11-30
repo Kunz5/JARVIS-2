@@ -47,8 +47,9 @@ def decide(settings, tool: str, tier: Tier, origin: str, trusted_workflow: bool 
         decision = ALLOW
     if tier == Tier.DESTRUCTIVE and decision == ALLOW:
         decision = ASK
-    if origin in ("ai", "agent") and tier >= Tier.CONSEQUENTIAL and decision == ALLOW:
-        decision = ASK  # remote/AI callers can never be configured into unattended consequential actions
+    unattended = origin == "ai" and settings.get("permissions.ai_unattended", False)
+    if origin in ("ai", "agent") and tier >= Tier.CONSEQUENTIAL and decision == ALLOW and not unattended:
+        decision = ASK  # outside agents never run consequential actions unattended; JARVIS's own AI only if you chose so
     override = settings.get("permissions.tool_overrides", {}).get(tool)
     if override in _RANK and _RANK[override] > _RANK[decision]:
         decision = override  # overrides can only tighten
