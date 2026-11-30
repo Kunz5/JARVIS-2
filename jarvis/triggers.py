@@ -158,10 +158,14 @@ class Triggers:
         """Fire what is due; return seconds until the next due item (None = sleep until woken)."""
         rt, now = self.rt, time.time()
         upcoming: list[float] = []
-        for r in rt.db.all("SELECT id, text FROM reminders WHERE fired=0 AND due<=?", (now,)):
+        for r in rt.db.all("SELECT id, text, action FROM reminders WHERE fired=0 AND due<=?", (now,)):
             rt.db.run("UPDATE reminders SET fired=1 WHERE id=?", (r["id"],))
+            if r["action"]:
+                self._run_timed(r)
+                continue
             rt.notify("Reminder", r["text"], force=True)
             rt.bus.publish("reminder", {"id": r["id"], "text": r["text"]})
+            threading.Thread(target=self._reminder_card, args=(r["text"],), name="reminder-card", daemon=True).start()
         nxt = rt.db.one("SELECT MIN(due) d FROM reminders WHERE fired=0")
         if nxt and nxt["d"]:
             upcoming.append(nxt["d"])
@@ -184,6 +188,33 @@ class Triggers:
         if not upcoming:
             return None
         return max(1.0, min(min(upcoming) - time.time(), 3600.0))
+
+    def _reminder_card(self, text: str) -> None:
+        """A reminder you can't miss: it is spoken, and a card stays on top until you answer it."""
+        try:
+            self.rt.voice.say(f"Reminder: {text}", force=True)
+        except Exception:  # noqa: BLE001 — speech is a bonus; the card is the reminder
+            pass
+        box = ctypes.WinDLL("user32").MessageBoxW
+        box.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+        # YES/NO, information icon, topmost, system-modal, brought to the front
+        answer = box(None, f"{text}\n\nSnooze for 10 minutes?", "JARVIS reminder", 0x4 | 0x40 | 0x40000 | 0x1000 | 0x10000)
+        if answer == 6 and self.rt.power.active:          # Yes
+            self.rt.db.run("INSERT INTO reminders(due,text) VALUES(?,?)", (time.time() + 600, text))
+            self.wake()
+        self.rt.db.close_thread()
+
+    def _run_timed(self, r: dict) -> None:
+        """A one-off action you scheduled ("send this at 9:57"). You approved it when you scheduled it,
+        so it runs like a trusted workflow; deleting still asks."""
+        import json
+        try:
+            spec = json.loads(r["action"])
+            self.rt.engine.submit(r["text"][:200], [{"id": "s1", "tool": spec["tool"], "args": spec.get("args", {})}],
+                                  "workflow", kind="workflow", trusted=True, idem_key=f"timed:{r['id']}")
+        except Exception as e:  # noqa: BLE001 — report, don't kill the scheduler
+            log.warning("timed action %s failed to start: %s", r["id"], e)
+            self.rt.notify("Scheduled action failed", f"{r['text']}: {e}"[:200], force=True)
 
     def _fire(self, slug: str, origin: str, trigger: dict, idem: str) -> None:
         try:

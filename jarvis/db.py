@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS audit(
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, text TEXT, kind TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT, updated_at REAL);
 CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, text TEXT);
-CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, text TEXT, fired INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, text TEXT, fired INTEGER DEFAULT 0, action TEXT);
 CREATE TABLE IF NOT EXISTS journal(
   id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, ts REAL, op TEXT, src TEXT, dst TEXT, undone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS usage(
@@ -47,6 +47,11 @@ class DB:
         self._schema = schema
         with self.conn() as c:
             c.executescript(schema)
+            if "reminders" in schema:
+                try:
+                    c.execute("ALTER TABLE reminders ADD COLUMN action TEXT")   # databases made before timed actions
+                except sqlite3.OperationalError:
+                    pass
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)

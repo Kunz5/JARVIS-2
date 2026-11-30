@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+import json
 import time
 
 from .. import win32
@@ -150,3 +151,84 @@ def skill_save(ctx: Ctx, name: str, description: str, steps: list) -> Result:
     ok = any(w["name"] == name for w in ctx.rt.workflow_list())
     return Result({"saved": name, "file": str(path), "run_with": f'type or say "{name.lower()}"'}, verified=ok,
                   evidence="skill appears in the workflow list" if ok else "skill file written but not loaded")
+
+
+def _timed_tier(rt, args: dict) -> Tier:
+    from . import REGISTRY
+    t = REGISTRY.get(str(args.get("tool", "")))
+    if t is None:
+        return Tier.CONSEQUENTIAL
+    try:
+        return max(Tier.REVERSIBLE, t.effective_tier(rt, args.get("args") or {}))
+    except Exception:  # noqa: BLE001
+        return Tier.CONSEQUENTIAL
+
+
+@tool("schedule_action", "Run one tool call later at a set time, e.g. send an email at 9:57. `at` is local "
+      "'YYYY-MM-DD HH:MM' or use in_minutes. The user approves now, when scheduling; it then runs on its own.",
+      Tier.CONSEQUENTIAL, group="memory", tier_fn=_timed_tier,
+      params={"tool": {"type": "string"}, "args": {"type": "object"}, "description": {"type": "string", "maxLength": 200},
+              "at": {"type": "string"}, "in_minutes": {"type": "number", "minimum": 0.1, "maximum": 525600}},
+      required=["tool", "args", "description"],
+      explain=lambda rt, a: {"summary": f"At {a.get('at') or str(a.get('in_minutes')) + ' min from now'}: {a.get('description')}",
+                             "affected": [f"{a['tool']} {json.dumps(a.get('args'))[:600]}"],
+                             "risk": "This will run later without asking again (deleting still asks).", "reversible": False})
+def schedule_action(ctx: Ctx, tool: str, args: dict, description: str, at: str | None = None,
+                    in_minutes: float | None = None) -> Result:
+    from . import REGISTRY, validate
+    t = REGISTRY.get(tool)
+    if t is None or not t.agent or tool == "schedule_action":
+        raise ToolError(f"cannot schedule '{tool}'", "invalid_input")
+    validate(t, args)                                    # catch mistakes now, not at 9:57
+    if in_minutes:
+        due = time.time() + in_minutes * 60
+    elif at:
+        try:
+            due = time.mktime(time.strptime(at.strip().replace("T", " ")[:16], "%Y-%m-%d %H:%M"))
+        except ValueError:
+            raise ToolError("`at` must look like 2026-11-12 17:30", "invalid_input")
+    else:
+        raise ToolError("give either `at` or `in_minutes`", "invalid_input")
+    if due < time.time() - 60:
+        raise ToolError("that time is in the past", "invalid_input")
+    cur = ctx.rt.db.run("INSERT INTO reminders(due,text,action) VALUES(?,?,?)",
+                        (due, description, json.dumps({"tool": tool, "args": args})))
+    ctx.rt.triggers.wake()
+    return Result({"id": cur.lastrowid, "runs_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(due))},
+                  verified=True, evidence="scheduled")
+
+
+@tool("camera_snapshot", "Take a photo with the laptop's camera and save it (Pictures/JARVIS by default).",
+      Tier.REVERSIBLE, group="control", private=True, timeout=30,
+      params={"folder": {"type": "string"}})
+def camera_snapshot(ctx: Ctx, folder: str | None = None) -> Result:
+    import os
+    from .. import win32
+    from ..permissions import PermissionDenied, check_path
+    try:
+        import cv2
+    except ImportError:
+        raise ToolError("camera support is not installed", "unavailable")
+    try:
+        dest = check_path(ctx.rt.settings, folder or os.path.join(win32.known_folder("pictures"), "JARVIS"), True, ctx.origin)
+    except PermissionDenied as e:
+        raise ToolError(str(e), "permission")
+    cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    try:
+        if not cam.isOpened():
+            raise ToolError("no camera available, or Windows privacy settings block camera access for desktop apps",
+                            "unavailable")
+        frame, ok = None, False
+        for _ in range(12):                              # the first frames are dark while the sensor adjusts
+            ok, frame = cam.read()
+            ctx.check_cancel()
+    finally:
+        cam.release()
+    if not ok or frame is None or frame.mean() < 2:
+        raise ToolError("the camera returned no picture (is it covered or used by another app?)", "external")
+    os.makedirs(dest, exist_ok=True)
+    path = os.path.join(dest, time.strftime("snapshot-%Y%m%d-%H%M%S.jpg"))
+    cv2.imwrite(path, frame)
+    ok = os.path.isfile(path) and os.path.getsize(path) > 1000
+    return Result({"saved_to": path, "size": f"{frame.shape[1]}x{frame.shape[0]}"}, verified=ok,
+                  evidence="photo file written" if ok else "photo file missing")

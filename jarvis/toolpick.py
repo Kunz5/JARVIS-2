@@ -44,6 +44,8 @@ HINTS = {
     "note_search": "recall remember notes know told",
     "reminder_set": "remind reminder alarm timer later tonight tomorrow",
     "reminder_list": "reminders pending alarms",
+    "schedule_action": "at later schedule send tomorrow timed delay",
+    "camera_snapshot": "camera photo picture selfie snapshot webcam me",
     "notify": "notify notification popup alert",
     "speak": "say speak aloud voice",
     "clipboard_set": "copy clipboard",

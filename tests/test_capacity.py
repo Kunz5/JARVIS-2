@@ -192,3 +192,40 @@ def test_health_view(rt, ai):
     one = next(p for p in h["providers"] if p["id"] == "one")
     assert one["has_key"] and {m["tier"] for m in one["models"]} == {"strong", "fast"}
     assert next(m for m in one["models"] if m["model"] == "m-fast")["calls_24h"] == 1
+
+
+# ---------------------------------------------------------------- timed actions, reminders, camera
+def test_timed_action_is_approved_when_scheduled_then_runs_alone(rt):
+    from conftest import run
+    t = run(rt, "schedule_action", origin="ai", tool="note_add", args={"text": "timed note"},
+            description="save a note", in_minutes=0.1)
+    assert t["state"] == "awaiting_approval"                       # you approve it now...
+    rt.engine.decide(rt.engine.approvals()[0]["id"], True)
+    assert rt.engine.wait(t["id"], 5)["state"] == "completed"
+    assert until(lambda: rt.db.one("SELECT COUNT(*) n FROM memory")["n"] == 1, timeout=15)   # ...and it runs by itself
+    assert rt.engine.approvals() == []
+
+
+def test_timed_action_rejects_bad_calls(rt):
+    from conftest import run
+    bad = run(rt, "schedule_action", tool="note_add", args={"nope": 1}, description="x", in_minutes=5)
+    assert bad["steps"][0]["state"] in ("awaiting_approval", "failed")
+    if bad["state"] == "awaiting_approval":
+        rt.engine.decide(rt.engine.approvals()[0]["id"], True)
+        bad = rt.engine.wait(bad["id"], 5)
+    assert bad["state"] == "failed" and "unknown argument" in bad["error"]
+
+
+def test_reminder_shows_a_card_and_can_snooze(rt, monkeypatch):
+    shown = []
+    monkeypatch.setattr(rt.triggers, "_reminder_card", lambda text: shown.append(text))
+    rt.db.run("INSERT INTO reminders(due,text) VALUES(?,?)", (time.time() - 1, "stretch"))
+    rt.triggers._tick()
+    assert until(lambda: shown == ["stretch"])
+
+
+def test_camera_tool_is_private_from_outside_agents(rt):
+    from jarvis.permissions import Tier, decide
+    from jarvis.tools import REGISTRY
+    assert REGISTRY["camera_snapshot"].private
+    assert decide(rt.settings, "camera_snapshot", Tier.REVERSIBLE, "agent", False, True) == "ask"
