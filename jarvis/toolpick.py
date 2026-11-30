@@ -44,6 +44,8 @@ HINTS = {
     "note_search": "recall remember notes know told",
     "reminder_set": "remind reminder alarm timer later tonight tomorrow",
     "reminder_list": "reminders pending alarms",
+    "pdf_merge": "combine merge join compile pdf pdfs single one certificates",
+    "send_to_phone": "send phone me mobile return give",
     "schedule_action": "at later schedule send tomorrow timed delay",
     "camera_snapshot": "camera photo picture selfie snapshot webcam me",
     "notify": "notify notification popup alert",
@@ -80,7 +82,7 @@ HINTS = {
     "drive_create_doc": "drive google doc create",
 }
 COMPANIONS = {
-    "file_search": ["file_open"], "gmail_list": ["gmail_read"], "gmail_send": ["gmail_draft"],
+    "file_search": ["file_open"], "pdf_merge": ["file_search", "send_to_phone"], "gmail_list": ["gmail_read"], "gmail_send": ["gmail_draft"],
     "gmail_reply": ["gmail_list"], "calendar_create": ["calendar_events"], "calendar_update": ["calendar_events"],
     "calendar_delete": ["calendar_events"], "window_action": ["window_list"], "window_focus": ["window_list"],
     "drive_read": ["drive_search"], "file_batch_move": ["folder_organize_plan"],

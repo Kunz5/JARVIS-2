@@ -371,7 +371,7 @@
   const TIERS = ["Read", "Reversible", "Consequential", "Destructive"];
   async function settingsPage() {
     try {
-      const [d, br, g] = await Promise.all([J.get("/api/settings"), J.get("/api/bridge"), J.get("/api/google")]);
+      const [d, br, g, tg] = await Promise.all([J.get("/api/settings"), J.get("/api/bridge"), J.get("/api/google"), J.get("/api/telegram")]);
       if (S.page !== "settings") return;
       const vs = (S.status && S.status.voice) || {};
       const s = d.settings, hk = S.status ? S.status.hotkeys : { failed: {} };
@@ -405,6 +405,12 @@
             <div class="desc wrap">${g.connected ? esc(g.account || "signed in") : g.error ? `<span class="error-text">${esc(g.error)}</span>` : g.client_configured ? "Sign in once in your browser. Your password never passes through JARVIS." : "No Google OAuth client is saved. Paste the client ID and secret from Google Cloud Console (Desktop app)."}</div></div>
             ${g.connected ? `<button class="btn danger" id="gDisconnect">Disconnect</button>` : `<button class="btn primary" id="gConnect">${g.expired ? "Reconnect Google" : "Connect Google"}</button>`}</div>
           ${g.client_configured ? "" : `<div class="row"><input class="field mono" id="gId" style="flex:1" placeholder="Client ID"><input class="field mono" id="gSecret" type="password" style="width:200px" placeholder="Client secret"></div>`}</div></div>
+
+        <div class="sec"><h2>Phone (Telegram)</h2><p>Message JARVIS from your phone. Only the paired Telegram account is obeyed; risky steps come as Approve / Deny buttons. Works while this laptop is on and awake.</p><div class="group">
+          <div class="row"><div class="grow"><div class="name">Bot<span class="tag ${tg.paired ? "on" : "warn"}">${tg.paired ? "paired" : tg.configured ? "waiting to pair" : "not set up"}</span></div>
+            <div class="desc wrap">${tg.configured ? (tg.paired ? "@" + esc(tg.bot || "") + " is linked to your Telegram." : `In Telegram, open @${esc(tg.bot || "your bot")} and send: <b class="mono">${esc(tg.pair_code || "")}</b>`) : "Create a bot with @BotFather in Telegram, then paste its token here."}${tg.last_error ? ` <span class="error-text">${esc(tg.last_error)}</span>` : ""}</div></div>
+            ${tg.paired ? `<button class="btn danger" id="tgUnpair">Unpair</button>` : ""}</div>
+          ${tg.configured ? "" : `<div class="row"><input class="field mono" id="tgToken" type="password" style="flex:1" placeholder="Bot token from @BotFather"><button class="btn primary" id="tgSave">Connect</button></div>`}</div></div>
 
         <div class="sec"><h2>General</h2><div class="group">
           <div class="row"><div class="grow"><div class="name">Start with Windows</div><div class="desc">Starts in the state you left it. Off stays off.</div></div><button class="tog" role="switch" aria-checked="${s.startup.launch_with_windows}" data-tog="startup.launch_with_windows"></button></div>
@@ -472,6 +478,8 @@
         const poll = setInterval(async () => { if (S.page !== "settings") return clearInterval(poll); const g = await J.get("/api/google"); if (g.flow !== "waiting") { clearInterval(poll); settingsPage(); } }, 2500);
         return settingsPage();
       }
+      if (t.id === "tgSave") { await J.post("/api/telegram", { token: $("tgToken").value.trim() }); toast("Bot connected — send it the code shown"); return settingsPage(); }
+      if (t.id === "tgUnpair") { await J.post("/api/telegram", { action: "unpair" }); toast("Phone unpaired"); return settingsPage(); }
       if (t.id === "gDisconnect") { await J.post("/api/google/disconnect"); toast("Google disconnected"); return settingsPage(); }
       if (d.forget) { await J.post("/api/memory/delete", { id: +d.forget }); return memoryPage(); }
       if (d.wipe) { await J.post("/api/memory/delete", { all: d.wipe }); toast("Forgotten"); return memoryPage(); }

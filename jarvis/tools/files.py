@@ -495,3 +495,52 @@ def archive_extract(ctx: Ctx, path: str, destination: str | None = None) -> Resu
     count = sum(len(f) for _, _, f in os.walk(base))
     return Result({"extracted_to": base, "files": count}, verified=count > 0 or not infos,
                   evidence=f"{count} file(s) present in destination")
+
+
+@tool("pdf_merge", "Combine several PDF files into one new PDF, in the order given. Never overwrites.",
+      Tier.REVERSIBLE, group="files", timeout=300,
+      params={"paths": {"type": "array", "items": {"type": "string"}, "maxItems": 300},
+              "output": {"type": "string"}}, required=["paths", "output"])
+def pdf_merge(ctx: Ctx, paths: list, output: str) -> Result:
+    try:
+        from pypdf import PdfReader, PdfWriter
+    except ImportError:
+        raise ToolError("PDF support is not installed", "unavailable")
+    if not output.lower().endswith(".pdf"):
+        output += ".pdf"
+    dest = _unique(_guard(ctx, output, write=True))
+    writer, pages, skipped = PdfWriter(), 0, []
+    for p in paths:
+        ctx.check_cancel()
+        src = _guard(ctx, str(p))
+        try:
+            reader = PdfReader(src)
+            for page in reader.pages:
+                writer.add_page(page)
+            pages += len(reader.pages)
+        except Exception as e:  # noqa: BLE001 — a broken or encrypted file is reported, the rest still merge
+            skipped.append({"path": src, "error": str(e)[:120]})
+    if not pages:
+        raise ToolError("none of the files could be read as PDFs", "invalid_input")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as f:
+        writer.write(f)
+    ok = len(PdfReader(dest).pages) == pages
+    return Result({"saved_to": dest, "pages": pages, "files_merged": len(paths) - len(skipped), "skipped": skipped},
+                  verified=ok, evidence=f"new PDF has {pages} pages" if ok else "page count does not match")
+
+
+@tool("send_to_phone", "Send a file from this laptop to the user's phone (their paired Telegram chat).",
+      Tier.REVERSIBLE, group="files", private=True, timeout=180,
+      params={"path": {"type": "string"}, "caption": {"type": "string", "maxLength": 900}}, required=["path"])
+def send_to_phone(ctx: Ctx, path: str, caption: str = "") -> Result:
+    p = _guard(ctx, path)
+    if not os.path.isfile(p):
+        raise ToolError(f"no such file: {p}", "not_found")
+    if os.path.getsize(p) > 49 * 1024 * 1024:
+        raise ToolError("Telegram only accepts files up to 50 MB", "invalid_input")
+    try:
+        ctx.rt.telegram.send_file(p, caption)
+    except RuntimeError as e:
+        raise ToolError(str(e), "external")
+    return Result({"sent": os.path.basename(p), "bytes": os.path.getsize(p)}, verified=True, evidence="Telegram accepted the file")

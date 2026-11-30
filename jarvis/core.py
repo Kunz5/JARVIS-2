@@ -58,6 +58,8 @@ class Runtime:
         self.triggers = Triggers(self)
         self.voice = Voice(self)
         self.learning = Learning(self)
+        from .telegram import Telegram
+        self.telegram = Telegram(self)
         self.shell: Any = None
         self.server: Any = None
         self._quit = threading.Event()
@@ -97,6 +99,7 @@ class Runtime:
             self.triggers.start()
             self.learning.start()
             self.voice.apply_wake_setting()
+            self.telegram.start()
         log.info("JARVIS %s started (pid %s, %s, port %s)", __version__, os.getpid(), self.power.state, self.server.port)
         if interrupted:
             self.notify("JARVIS restarted", f"{interrupted} task(s) were interrupted and are paused. Nothing resumes on its own.")
@@ -145,6 +148,7 @@ class Runtime:
     def shutdown(self) -> None:
         log.info("shutting down")
         self.voice.stop_all()
+        self.telegram.stop()
         self.learning.stop()
         self.triggers.stop()
         self.engine.shutdown()
@@ -172,6 +176,7 @@ class Runtime:
         """Runs synchronously inside Power.set, after the new state is already on disk."""
         if state == power.SUSPENDED:
             self.voice.stop_all()          # microphone closed, speech stopped
+            self.telegram.stop()           # phone bridge closed
             self.learning.stop()           # no more activity observation
             self.triggers.stop()
             self.engine.suspend_all()
@@ -186,6 +191,7 @@ class Runtime:
             self.triggers.start()
             self.learning.start()
             self.voice.apply_wake_setting()
+            self.telegram.start()
             self.bus.publish("power", {"state": state})
             log.info("ACTIVE")
             paused = self.db.one("SELECT COUNT(*) n FROM tasks WHERE state='paused'")["n"]
@@ -296,7 +302,7 @@ class Runtime:
         return self.engine.submit(wf["name"], wf["steps"], run_origin, kind="workflow", workflow=wf["slug"],
                                   trusted=trusted, inputs=merged, trigger=trigger, idem_key=idem_key)
 
-    def ask_ai(self, text: str, context_tool: dict | None = None) -> dict:
+    def ask_ai(self, text: str, context_tool: dict | None = None, title: str | None = None) -> dict:
         def job(task_id: str, cancel: threading.Event) -> dict:
             context = None
             if context_tool:
@@ -305,7 +311,7 @@ class Runtime:
             result = agent.run(self, task_id, cancel, text, context)
             self.learning.after_exchange(text, result.get("answer", ""))
             return result
-        return self.engine.run_callable(text, "user", job, kind="ai")
+        return self.engine.run_callable(title or text, "user", job, kind="ai")
 
     def status(self) -> dict:
         try:

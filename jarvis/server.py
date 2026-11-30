@@ -363,6 +363,18 @@ class ApiServer:
                 rt.db.run("DELETE FROM memory WHERE id=?", (int(body.get("id", 0)),))
             return {"ok": True}
 
+        @R("GET", "/api/telegram", "ui", True)
+        def telegram_status(q, body, role):
+            return rt.telegram.status()
+
+        @R("POST", "/api/telegram", "ui")
+        def telegram_set(q, body, role):
+            if body.get("token"):
+                return rt.telegram.set_token(str(body["token"]))
+            if body.get("action") == "unpair":
+                return rt.telegram.unpair()
+            return rt.telegram.new_code()
+
         @R("GET", "/api/audit", "ui", True)
         def audit(q, body, role):
             return {"audit": rt.db.all("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (min(int(q.get("limit", 100)), 500),))}
