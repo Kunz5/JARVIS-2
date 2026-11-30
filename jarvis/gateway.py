@@ -24,7 +24,7 @@ UA = "jarvis-runtime/2.0"
 
 # An error that means "this model name is gone", as opposed to any other bad request.
 _RETIRED = re.compile(r"model.{0,80}(does not exist|not found|no longer available|decommission|deprecat|"
-                      r"not supported|is not a valid|unknown model|invalid model)|"
+                      r"not supported|is not a valid|unknown model|invalid model|is not available|unavailable for free)|"
                       r"(unknown|invalid|unsupported) model", re.I | re.S)
 
 
@@ -228,7 +228,7 @@ class Gateway:
                         if e.status in (429, 413, 503, 529) or (e.status and _OVERLOADED.search(str(e))):
                             idx += 1                      # this model is out of room: try the next
                             break
-                        if e.status in (400, 404) and _RETIRED.search(str(e)) and not healed_once:
+                        if e.status in (400, 404, 410) and (_RETIRED.search(str(e)) or e.status == 410) and not healed_once:
                             healed_once = True
                             healed = self._heal(pid, tier if idx == 0 else "fast", model, str(e))
                             if healed:
@@ -439,7 +439,7 @@ class Gateway:
                     out[tier] = {"model": model, "tool_calling": bool(r["tool_calls"]), "ms": int((time.time() - started) * 1000)}
                     break
                 except GatewayError as e:
-                    healed = self._heal(provider, tier, model, str(e)) if attempt == 1 and _RETIRED.search(str(e)) else None
+                    healed = self._heal(provider, tier, model, str(e)) if attempt == 1 and (_RETIRED.search(str(e)) or 'HTTP 410' in str(e)) else None
                     if healed:
                         model = healed
                         continue
