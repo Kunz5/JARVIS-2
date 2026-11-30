@@ -66,6 +66,11 @@ def action_key(action: dict) -> str:
     return json.dumps(a, sort_keys=True, default=str)[:400]
 
 
+# Only exchanges where the user talks about themselves or how they want things are worth learning from.
+_PERSONAL = re.compile(r"\b(i|i'm|im|my|me|mine|call me|from now on|always|never|prefer|remember|don't|dont|"
+                       r"stop|instead|wrong|didn'?t work|not what)\b", re.I)
+
+
 class Learning:
     def __init__(self, rt: Any):
         self.rt = rt
@@ -191,12 +196,12 @@ class Learning:
         return cur.lastrowid
 
     # ------------------------------------------------------------------ conversation
-    def conversation(self, minutes: float = 30, turns: int = 4) -> list[dict]:
+    def conversation(self, minutes: float = 30, turns: int = 3) -> list[dict]:
         rows = self.rt.db.all("SELECT user, answer FROM convo WHERE ts>? ORDER BY id DESC LIMIT ?",
                               (time.time() - minutes * 60, turns))
         out: list[dict] = []
         for r in reversed(rows):
-            out += [{"role": "user", "content": r["user"][:700]}, {"role": "assistant", "content": r["answer"][:900]}]
+            out += [{"role": "user", "content": r["user"][:400]}, {"role": "assistant", "content": r["answer"][:500]}]
         return out
 
     def context_block(self, text: str) -> str:
@@ -223,6 +228,8 @@ class Learning:
         self.rt.db.run("DELETE FROM convo WHERE id NOT IN (SELECT id FROM convo ORDER BY id DESC LIMIT 200)")
         if not self.enabled("remember") or time.time() - self._last_reflect < 20:
             return
+        if not _PERSONAL.search(user):
+            return                                       # nothing personal said: don't spend free quota on it
         self._last_reflect = time.time()
         threading.Thread(target=self._reflect, args=(user, answer), name="reflect", daemon=True).start()
 
@@ -231,8 +238,7 @@ class Learning:
             if self.rt.busy():
                 return                                   # learning is optional work: never compete with the user
             known = " | ".join(self.recall(user)[:8]) or "(nothing yet)"
-            res = self.rt.gateway.chat(
-                [{"role": "system", "content": REFLECT},
+            res = self.rt.gateway.chat(optional=True, messages=[{"role": "system", "content": REFLECT},
                  {"role": "user", "content": f"Known: {known}\n\nUser said: {user[:1200]}\n\nAssistant answered: {answer[:800]}"}],
                 tier="fast", max_tokens=600, temperature=0)
             m = re.search(r"\[.*\]", res["content"], re.S)

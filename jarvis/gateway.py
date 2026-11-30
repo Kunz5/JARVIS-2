@@ -69,10 +69,16 @@ def adapt_for_provider(base: str, messages: list[dict], tools: list[dict] | None
         if pending:
             out.append({"role": "user", "content": "Tool results:\n" + "\n".join(pending)})
         return out, tools
+    import hashlib
+    strict_ids = "mistral.ai" in base            # Mistral only accepts 9-character alphanumeric call ids
+    fix = (lambda i: hashlib.md5(str(i).encode()).hexdigest()[:9]) if strict_ids else (lambda i: i)
     cleaned = []
     for m in messages:
         if m.get("tool_calls"):
-            m = {**m, "tool_calls": [{k: v for k, v in c.items() if k != "extra_content"} for c in m["tool_calls"]]}
+            m = {**m, "tool_calls": [{**{k: v for k, v in c.items() if k != "extra_content"}, "id": fix(c["id"])}
+                                     for c in m["tool_calls"]]}
+        elif m.get("role") == "tool" and strict_ids:
+            m = {**m, "tool_call_id": fix(m.get("tool_call_id"))}
         cleaned.append(m)
     if tools:
         tools = copy.deepcopy(tools)
@@ -100,7 +106,8 @@ class Gateway:
     def __init__(self, rt: Any):
         self.rt = rt
         self._cooldown: dict[str, float] = {}
-        self._overloaded: dict[tuple[str, str], float] = {}     # (provider, model) -> busy until
+        from .ledger import Ledger
+        self.ledger = Ledger()
         self._last_error: dict[str, str] = {}
         self._lock = threading.Lock()
 
@@ -112,7 +119,8 @@ class Gateway:
             p = cfg.get(pid)
             if not p:
                 continue
-            cd = self._cooldown.get(pid, 0)
+            cd = max([self._cooldown.get(pid, 0)] + [time.time() + self.ledger.wait(pid, m, 1)
+                                                      for m in {p.get("fast"), p.get("strong")} if m])
             out.append({"id": pid, "base_url": p["base_url"], "fast": p.get("fast"), "strong": p.get("strong"),
                         "has_key": secrets.has_secret(key_name(pid)),
                         "cooling_down_s": max(0, int(cd - time.time())),
@@ -132,98 +140,121 @@ class Gateway:
     # ------------------------------------------------------------------ chat
     def chat(self, messages: list[dict], tools: list[dict] | None = None, tier: str = "fast",
              on_delta: Callable[[str], None] | None = None, cancel: threading.Event | None = None,
-             max_tokens: int = 4096, temperature: float = 0.2) -> dict:
+             max_tokens: int = 1500, temperature: float = 0.2, optional: bool = False,
+             wait_budget: float = 45.0) -> dict:
         """Returns {content, tool_calls:[{id,name,arguments}], provider, model, usage}.
-        Free tiers rate-limit by the minute: if every provider is merely cooling down for a short
-        time, wait it out once (cancellable) instead of failing a task that is half done."""
-        try:
-            return self._chat_once(messages, tools, tier, on_delta, cancel, max_tokens, temperature)
-        except GatewayError as e:
-            waits = [c - time.time() for p, c in self._cooldown.items() if secrets.has_secret(key_name(p))]
-            wait = min([w for w in waits if w > 0], default=0)
-            if not (0 < wait <= 40) or "cancelled" in str(e):
-                raise
-            self.rt.bus.publish("notification", {"title": "Rate limited", "message": f"Waiting {int(wait) + 1}s for the free tier"})
-            if (cancel or threading.Event()).wait(wait + 0.5):
-                raise GatewayError("cancelled", retryable=False) from None
-            self._cooldown.clear()
-            return self._chat_once(messages, tools, tier, on_delta, cancel, max_tokens, temperature)
+        Picks a model with free capacity. If everything is briefly busy, waits (cancellable) up to
+        `wait_budget` seconds. `optional` work (background learning) never waits and never uses a
+        model that is close to its limit."""
+        for _ in range(3):
+            try:
+                return self._chat_once(messages, tools, tier, on_delta, cancel, max_tokens, temperature, optional)
+            except GatewayError as e:
+                wait = getattr(e, "wait_s", None)
+                if optional or wait is None or wait > wait_budget or "cancelled" in str(e):
+                    raise
+                self.rt.bus.publish("notification", {"title": "Free AI tier busy", "message": f"Waiting {int(wait) + 1}s"})
+                if (cancel or threading.Event()).wait(wait + 0.5):
+                    raise GatewayError("cancelled", retryable=False) from None
+        return self._chat_once(messages, tools, tier, on_delta, cancel, max_tokens, temperature, optional)
+
+    @staticmethod
+    def estimate(messages: list[dict], tools: list[dict] | None) -> int:
+        """Rough token count (about 3.5 characters per token for this mix of JSON and English)."""
+        return int(len(json.dumps(messages, default=str)) / 3.5 + (len(json.dumps(tools)) / 3.5 if tools else 0)) + 20
 
     def _chat_once(self, messages: list[dict], tools: list[dict] | None, tier: str,
                    on_delta: Callable[[str], None] | None, cancel: threading.Event | None,
-                   max_tokens: int, temperature: float) -> dict:
+                   max_tokens: int, temperature: float, optional: bool = False) -> dict:
         self.rt.power.require_active()
         if not self.rt.settings.get("ai.enabled", True):
             raise GatewayError("AI is disabled in Settings.", retryable=False)
         cfg = self.rt.settings.get("ai.providers", {})
         order = [p for p in self.rt.settings.get("ai.order", []) if p in cfg]
+        est = self.estimate(messages, tools)
         errors: list[str] = []
+        candidates: list[tuple[str, str]] = []
         tried = 0
+        too_large = 0
         for pid in order:
             key = secrets.get_secret(key_name(pid))
             if not key:
                 continue
             if self._cooldown.get(pid, 0) > time.time():
-                errors.append(f"{pid}: cooling down after a rate limit")
+                errors.append(f"{pid}: key rejected recently")
                 continue
-            model = cfg[pid].get(tier) or cfg[pid].get("fast")
-            if self._overloaded.get((pid, model), 0) > time.time() and cfg[pid].get("fast"):
-                model = cfg[pid]["fast"]          # its strong model said "too busy" recently: don't wait on it again
-            tried += 1
-            for attempt in (1, 2):
-                started = time.time()
-                try:
-                    res = self._call(cfg[pid]["base_url"], key, model, messages, tools, on_delta, cancel,
-                                     max_tokens, temperature)
-                    res.update(provider=pid, model=model)
-                    self._record(pid, model, res.get("usage", {}), started, True, None)
-                    self._last_error.pop(pid, None)
-                    return res
-                except GatewayError as e:
-                    self._record(pid, model, {}, started, False, str(e))
-                    self._last_error[pid] = str(e)
-                    errors.append(f"{pid}: {e}")
-                    if cancel is not None and cancel.is_set():
-                        raise GatewayError("cancelled", retryable=False)
-                    if e.status == 429:
-                        # Free tiers meter each model separately: before giving up on the provider,
-                        # try its lighter model once.
-                        alt = cfg[pid].get("fast")
-                        if tier == "strong" and alt and alt != model and attempt == 1:
-                            model = alt
-                            errors.append(f"{pid}: strong model rate-limited, trying {alt}")
+            models: list[str] = []
+            for m in ([cfg[pid].get(tier)] + ([cfg[pid].get("fast")] if tier == "strong" else [])):
+                if m and m not in models:
+                    models.append(m)
+            healed_once = False
+            idx = 0
+            while idx < len(models):
+                model = models[idx]
+                candidates.append((pid, model))
+                budget = self.ledger.fit(pid, model, est, max_tokens)
+                if budget is None:
+                    too_large += 1
+                    errors.append(f"{pid}/{model}: request too large for its free limit")
+                    idx += 1
+                    continue
+                wait = self.ledger.wait(pid, model, est + min(budget, 600))
+                if wait > 0 or (optional and self.ledger.fit(pid, model, est * 2, max_tokens) is None):
+                    errors.append(f"{pid}/{model}: busy for {int(wait)}s" if wait else f"{pid}/{model}: kept free")
+                    idx += 1
+                    continue
+                tried += 1
+                retried = False
+                while True:
+                    started = time.time()
+                    try:
+                        res = self._call(cfg[pid]["base_url"], key, model, messages, tools, on_delta, cancel,
+                                         budget, temperature)
+                        self.ledger.headers(pid, model, res.pop("_headers", None))
+                        u = res.get("usage") or {}
+                        self.ledger.used(pid, model, (u.get("prompt_tokens") or est) + (u.get("completion_tokens") or 0))
+                        res.update(provider=pid, model=model)
+                        self._record(pid, model, u, started, True, None)
+                        self._last_error.pop(pid, None)
+                        return res
+                    except GatewayError as e:
+                        self._record(pid, model, {}, started, False, str(e))
+                        self._last_error[pid] = str(e)
+                        errors.append(f"{pid}: {e}")
+                        self.ledger.headers(pid, model, getattr(e, "headers", None))
+                        self.ledger.error(pid, model, e.status, str(e), getattr(e, "retry_after", None))
+                        if cancel is not None and cancel.is_set():
+                            raise GatewayError("cancelled", retryable=False) from None
+                        if e.status in (429, 413, 503, 529) or (e.status and _OVERLOADED.search(str(e))):
+                            idx += 1                      # this model is out of room: try the next
+                            break
+                        if e.status in (400, 404) and _RETIRED.search(str(e)) and not healed_once:
+                            healed_once = True
+                            healed = self._heal(pid, tier if idx == 0 else "fast", model, str(e))
+                            if healed:
+                                model = models[idx] = healed
+                                errors.append(f"{pid}: switched to {healed}")
+                                continue
+                        if e.status in (401, 403):
+                            self._cooldown[pid] = time.time() + 600
+                        elif (e.status is None or 500 <= e.status < 600) and not retried and "empty response" not in str(e):
+                            retried = True
+                            if (cancel or threading.Event()).wait(1.0):
+                                raise GatewayError("cancelled", retryable=False) from None
                             continue
-                        self._cooldown[pid] = time.time() + getattr(e, "retry_after", 30.0)
+                        idx = len(models)                 # anything else: move on to the next provider
                         break
-                    if e.status in (400, 404) and _RETIRED.search(str(e)) and attempt == 1:
-                        # Providers retire models. Ask what exists now, pick the closest, remember it.
-                        healed = self._heal(pid, tier, model, str(e))
-                        if healed:
-                            model = healed
-                            errors.append(f"{pid}: switched {tier} model to {healed}")
-                            continue
-                        break
-                    if e.status in (401, 403):
-                        self._cooldown[pid] = time.time() + 600  # bad key: stop hammering it
-                        break
-                    if e.status in (503, 529) or (e.status and _OVERLOADED.search(str(e))):
-                        # "High demand": retrying the same model just burns seconds. Remember it for a
-                        # while, try this provider's lighter model once, otherwise move on.
-                        self._overloaded[(pid, model)] = time.time() + 120
-                        alt = cfg[pid].get("fast")
-                        if alt and alt != model and attempt == 1 and self._overloaded.get((pid, alt), 0) <= time.time():
-                            model = alt
-                            continue
-                        break
-                    if e.status is not None and 500 <= e.status < 600 and attempt == 1:
-                        if (cancel or threading.Event()).wait(1.0):
-                            raise GatewayError("cancelled", retryable=False)
-                        continue  # one retry on a server error, then fall through to the next provider
-                    break
         if tried == 0 and not errors:
             raise GatewayError("No AI provider has an API key yet. Add one in Settings → AI providers "
-                               "(Groq, Gemini and OpenRouter have free tiers).", retryable=False)
-        raise GatewayError("All AI providers failed — " + "; ".join(errors[-4:]))
+                               "(Groq, Gemini, OpenRouter, Mistral, NVIDIA and SambaNova have free tiers).", retryable=False)
+        waits = [self.ledger.wait(p, m, est) for p, m in candidates if self.ledger.fit(p, m, est, max_tokens) is not None]
+        err = GatewayError("All AI providers failed — " + "; ".join(errors[-4:]))
+        if waits and all(w > 0 for w in waits):
+            err.wait_s = min(waits)                       # type: ignore[attr-defined]
+            err.args = (f"All free AI capacity is busy; the next model frees up in about {int(min(waits)) + 1}s — "
+                        + "; ".join(errors[-4:]),)
+        err.too_large = bool(candidates) and too_large == len(candidates)   # type: ignore[attr-defined]
+        raise err
 
     _SKIP = ("whisper", "tts", "guard", "embed", "orpheus", "speech", "audio", "image", "rerank", "moderation",
              "preview", "transcribe", "research", "live", "customtools", "robotics", "computer-use")
@@ -298,12 +329,15 @@ class Gateway:
                     wait = float(e.headers.get("retry-after", "30"))
                 except ValueError:
                     wait = 30.0
-                err429 = GatewayError(f"rate limited ({detail[:120] or 'try later'})", status=429)
-                err429.retry_after = min(max(wait, 5.0), 900.0)  # type: ignore[attr-defined]
+                err429 = GatewayError(f"rate limited ({detail[:240] or 'try later'})", status=429)
+                err429.retry_after = min(max(wait, 5.0), 6 * 3600.0)  # type: ignore[attr-defined]
+                err429.headers = e.headers  # type: ignore[attr-defined]
                 raise err429 from None
             if e.code in (401, 403):
                 raise GatewayError(f"key rejected ({e.code}): {detail[:160]}", retryable=False, status=e.code) from None
-            raise GatewayError(f"HTTP {e.code}: {detail[:200]}", status=e.code) from None
+            other = GatewayError(f"HTTP {e.code}: {detail[:240]}", status=e.code)
+            other.headers = e.headers  # type: ignore[attr-defined]
+            raise other from None
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as e:
             reason = getattr(e, "reason", e)
             raise GatewayError(f"network error: {reason}") from None
@@ -319,6 +353,7 @@ class Gateway:
             body["tool_choice"] = "auto"
         timeout = float(self.rt.settings.get("ai.request_timeout_s", 45))
         resp = self._open(base.rstrip("/") + "/chat/completions", key, body, timeout)
+        headers = getattr(resp, "headers", None)
         content: list[str] = []
         calls: dict[int, dict] = {}
         usage: dict = {}
@@ -373,7 +408,7 @@ class Gateway:
         if not usage:
             usage = {"prompt_tokens": sum(len(str(m.get("content") or "")) for m in messages) // 4,
                      "completion_tokens": len(text) // 4, "estimated": True}
-        return {"content": text, "tool_calls": tool_calls, "usage": usage}
+        return {"content": text, "tool_calls": tool_calls, "usage": usage, "_headers": headers}
 
     # ------------------------------------------------------------------ discovery / test
     def list_models(self, provider: str) -> list[str]:
@@ -392,9 +427,52 @@ class Gateway:
         if not cfg or not key:
             return {"ok": False, "error": "no API key saved"}
         started = time.time()
-        try:
-            r = self._call(cfg["base_url"], key, cfg.get("fast"), [{"role": "user", "content": "Reply with the single word: ready"}],
-                           None, None, None, 400, 0)
-            return {"ok": True, "model": cfg.get("fast"), "ms": int((time.time() - started) * 1000), "reply": r["content"][:60]}
-        except GatewayError as e:
-            return {"ok": False, "error": str(e)}
+        probe = [{"type": "function", "function": {"name": "get_time", "description": "Current local time",
+                                                    "parameters": {"type": "object", "properties": {}, "required": []}}}]
+        out: dict = {"ok": False}
+        for tier in ("fast", "strong"):
+            model = cfg.get(tier)
+            for attempt in (1, 2):
+                try:
+                    r = self._call(cfg["base_url"], key, model, [{"role": "user", "content": "What time is it? Use the tool."}],
+                                   probe, None, None, 400, 0)
+                    out[tier] = {"model": model, "tool_calling": bool(r["tool_calls"]), "ms": int((time.time() - started) * 1000)}
+                    break
+                except GatewayError as e:
+                    healed = self._heal(provider, tier, model, str(e)) if attempt == 1 and _RETIRED.search(str(e)) else None
+                    if healed:
+                        model = healed
+                        continue
+                    out[tier] = {"model": model, "error": str(e)[:200]}
+                    break
+        out["ok"] = any(v.get("tool_calling") for v in out.values() if isinstance(v, dict))
+        out["model"] = cfg.get("fast")
+        if not out["ok"]:
+            out["error"] = next((v["error"] for v in out.values() if isinstance(v, dict) and v.get("error")),
+                                "the model answered but did not call a tool, so JARVIS cannot use it")
+        return out
+
+    def health(self) -> dict:
+        """Per provider and model: key, current capacity, and how the last day went."""
+        cfg = self.rt.settings.get("ai.providers", {})
+        since = time.time() - 86400
+        stats = {(r["provider"], r["model"]): r for r in self.rt.db.all(
+            "SELECT provider, model, COUNT(*) calls, SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) failed, "
+            "CAST(AVG(CASE WHEN ok=1 THEN prompt_tokens END) AS INT) avg_tokens FROM usage WHERE ts>? GROUP BY 1, 2", (since,))}
+        out = []
+        for pid in self.rt.settings.get("ai.order", []):
+            p = cfg.get(pid)
+            if not p:
+                continue
+            models = []
+            for tier in ("strong", "fast"):
+                m = p.get(tier)
+                if m and m not in [x["model"] for x in models]:
+                    st = stats.get((pid, m), {})
+                    models.append({**self.ledger.view(pid, m), "tier": tier, "calls_24h": st.get("calls", 0),
+                                   "failed_24h": st.get("failed", 0), "avg_tokens": st.get("avg_tokens")})
+            out.append({"id": pid, "has_key": secrets.has_secret(key_name(pid)), "models": models,
+                        "key_rejected": self._cooldown.get(pid, 0) > time.time()})
+        week = self.rt.db.one("SELECT SUM(state='completed') ok, SUM(state='failed') failed FROM tasks "
+                              "WHERE kind='ai' AND created_at>?", (time.time() - 7 * 86400,))
+        return {"providers": out, "ai_requests_7d": week}

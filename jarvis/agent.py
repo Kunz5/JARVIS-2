@@ -83,50 +83,119 @@ def _memory_block(rt: Any) -> str:
     return "Known about the user: " + " | ".join(r["text"][:160] for r in rows)
 
 
+_RESUME = re.compile(r"^\s*(try again|retry|again|continue|carry on|go on|keep going|resume|yes,? continue|"
+                     r"do it again|try that again|finish it)\b", re.I)
+REPLY_TOKENS = 1500
+RESULT_CHARS = 3500
+MAX_WAIT_S = 600
+
+
+def _checkpoints(rt: Any) -> None:
+    rt.db.run("CREATE TABLE IF NOT EXISTS ai_checkpoint(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, text TEXT, "
+              "messages TEXT, used TEXT)")
+
+
+def _save(rt: Any, text: str, messages: list[dict], used: list[str]) -> None:
+    _checkpoints(rt)
+    rt.db.run("INSERT INTO ai_checkpoint(ts,text,messages,used) VALUES(?,?,?,?)",
+              (time.time(), text[:500], json.dumps(messages, default=str), json.dumps(used)))
+    rt.db.run("DELETE FROM ai_checkpoint WHERE id NOT IN (SELECT id FROM ai_checkpoint ORDER BY id DESC LIMIT 5)")
+
+
+def _resume(rt: Any, text: str) -> tuple[list[dict], list[str], str] | None:
+    """A failed request saved its progress. "try again" / "continue" picks it up there."""
+    if not _RESUME.search(text):
+        return None
+    _checkpoints(rt)
+    row = rt.db.one("SELECT id, text, messages, used FROM ai_checkpoint WHERE ts>? ORDER BY id DESC LIMIT 1",
+                    (time.time() - 3600,))
+    if not row:
+        return None
+    rt.db.run("DELETE FROM ai_checkpoint WHERE id=?", (row["id"],))
+    return json.loads(row["messages"]), json.loads(row["used"]), row["text"]
+
+
+def _shrink(messages: list[dict], keep_last: int = 2, chars: int = 600) -> None:
+    """Older tool results are already acted on: keep only their start, so every round stays small."""
+    tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for i in tool_idx[:-keep_last] if keep_last else tool_idx:
+        c = messages[i].get("content") or ""
+        if len(c) > chars:
+            messages[i] = {**messages[i], "content": c[:chars] + ' …"(shortened)"'}
+
+
 def run(rt: Any, task_id: str, cancel: threading.Event, text: str, context: dict | None = None) -> dict:
     """Executed inside Engine.run_callable. Returns the final answer plus provenance."""
-    messages: list[dict] = [
-        {"role": "system", "content": SYSTEM.format(home=os.path.expanduser("~"),
-                                                    now=time.strftime("%A %Y-%m-%d %H:%M"), folders=_folders(),
-                                                    memory=rt.learning.context_block(text))},
-    ]
-    messages += rt.learning.conversation()          # earlier turns, so follow-ups make sense
-    user = text
-    if context:
-        user += "\n\nData already collected from this computer (JSON):\n" + json.dumps(context, default=str, separators=(",", ":"))[:6000]
-    messages.append({"role": "user", "content": user})
-    # Diagnostics were gathered up front: the model only needs the system tools for follow-ups.
-    schemas = tool_schemas(text, {"system"} if context else None)
+    from . import toolpick
+    resumed = _resume(rt, text)
+    if resumed:
+        messages, used, original = resumed
+        messages.append({"role": "user", "content": "Continue the earlier request from where it stopped. "
+                                                    "Do not repeat actions that already succeeded."})
+        rt.bus.publish("progress", {"task_id": task_id, "message": f"resuming: {original[:80]}"})
+        names = toolpick.select(original)
+        text = original
+    else:
+        messages = [{"role": "system", "content": SYSTEM.format(home=os.path.expanduser("~"),
+                                                                now=time.strftime("%A %Y-%m-%d %H:%M"), folders=_folders(),
+                                                                memory=rt.learning.context_block(text))}]
+        history = rt.learning.conversation()          # earlier turns, so follow-ups make sense
+        messages += history
+        user = text
+        if context:
+            user += "\n\nData already collected from this computer (JSON):\n" + json.dumps(context, default=str, separators=(",", ":"))[:4000]
+        messages.append({"role": "user", "content": user})
+        earlier = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
+        names = [n for n in REGISTRY if REGISTRY[n].agent and REGISTRY[n].group == "system"] if context else toolpick.select(text, earlier)
+        used = []
+    schemas = [toolpick.compact(n) for n in dict.fromkeys(names) if n in REGISTRY] + [toolpick.MORE_TOOLS]
     rounds = int(rt.settings.get("ai.max_tool_rounds", 8))
-    used: list[str] = []
     provider = model = None
     nudged = False
+    waited = 0.0
+    shrunk = False
 
     def delta(chunk: str) -> None:
         rt.bus.publish("ai.delta", {"task_id": task_id, "text": chunk})
 
-    for i in range(rounds + 1):
+    i = 0
+    while i <= rounds:
         if cancel.is_set():
             raise ToolError("cancelled", "cancelled")
+        _shrink(messages)
         try:
             # After the last allowed round the model must answer without tools.
             res = rt.gateway.chat(messages, tools=schemas if i < rounds else None, tier="strong",
-                                  on_delta=delta, cancel=cancel)
+                                  on_delta=delta, cancel=cancel, max_tokens=REPLY_TOKENS)
         except GatewayError as e:
             if cancel.is_set():
                 raise ToolError("cancelled", "cancelled")
-            raise ToolError(str(e), "external")
+            wait = getattr(e, "wait_s", None)
+            if getattr(e, "too_large", False) and not shrunk:
+                shrunk = True                     # drop old turns and long results, then try once more
+                messages = [messages[0]] + [m for m in messages[1:] if m.get("role") != "assistant" or m.get("tool_calls")][-8:]
+                _shrink(messages, keep_last=0, chars=500)
+                continue
+            if wait is not None and waited + wait <= MAX_WAIT_S:
+                waited += wait + 1
+                rt.bus.publish("progress", {"task_id": task_id,
+                                            "message": f"free AI tier is busy — waiting about {int(wait) + 1}s, then continuing"})
+                if cancel.wait(wait + 1):
+                    raise ToolError("cancelled", "cancelled")
+                continue
+            _save(rt, text, messages, used)
+            raise ToolError(f"{e} — progress saved: say “try again” to continue from here.", "external")
         provider, model = res["provider"], res["model"]
         if not res["tool_calls"]:
             # Models like to hand back a script for the user to run. If this was a request to DO
-            # something and a script tool is available, send it back once to actually run it.
-            if (not nudged and "```" in res["content"] and not _ONLY_SHOW.search(text)
-                    and any(sc["function"]["name"] == "run_script" for sc in schemas)):
+            # something, send it back once to actually run it.
+            if not nudged and "```" in res["content"] and not _ONLY_SHOW.search(text):
                 nudged = True
                 messages.append({"role": "assistant", "content": res["content"]})
                 messages.append({"role": "user", "content": "Don't give me a script to run myself. Run it now with "
                                                             "run_script and tell me the result."})
                 rt.bus.publish("ai.delta", {"task_id": task_id, "text": chr(10) * 2})
+                i += 1
                 continue
             return {"answer": res["content"].strip(), "provider": provider, "model": model, "tools_used": used}
         messages.append({"role": "assistant", "content": res["content"] or None,
@@ -145,10 +214,17 @@ def run(rt: Any, task_id: str, cancel: threading.Event, text: str, context: dict
             except (json.JSONDecodeError, ValueError) as e:
                 out: dict = {"ok": False, "error": f"invalid tool arguments: {e}"}
             else:
-                rt.bus.publish("progress", {"task_id": task_id, "message": f"{c['name']}"})
-                out = rt.engine.inline_step(task_id, c["name"], args, "ai", cancel)
-                used.append(c["name"])
+                if c["name"] == "more_tools":
+                    have = {sc["function"]["name"] for sc in schemas}
+                    extra = [n for n in toolpick.rank(str(args.get("need", "")), 6) if n not in have]
+                    schemas[-1:-1] = [toolpick.compact(n) for n in extra]
+                    out = {"ok": True, "added_tools": extra or "none matched; use run_script"}
+                else:
+                    rt.bus.publish("progress", {"task_id": task_id, "message": f"{c['name']}"})
+                    out = rt.engine.inline_step(task_id, c["name"], args, "ai", cancel)
+                    used.append(c["name"])
             messages.append({"role": "tool", "tool_call_id": c["id"],
-                             "content": json.dumps(out, default=str)[:9000]})
+                             "content": json.dumps(out, default=str)[:RESULT_CHARS]})
+        i += 1
     return {"answer": "I stopped after reaching the tool-call limit without finishing.", "provider": provider,
             "model": model, "tools_used": used}

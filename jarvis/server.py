@@ -241,7 +241,12 @@ class ApiServer:
             else:
                 secrets.delete_secret(key_name(pid))
             rt.gateway._cooldown.pop(pid, None)
+            rt.gateway.ledger.forget(pid)
             return {"providers": rt.gateway.status()}
+
+        @R("GET", "/api/providers/health", "ui", True)
+        def provider_health(q, body, role):
+            return rt.gateway.health()
 
         @R("POST", "/api/providers/test", "ui")
         def provider_test(q, body, role):

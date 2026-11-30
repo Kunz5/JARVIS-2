@@ -52,7 +52,7 @@ def defaults() -> dict[str, Any]:
         },
         "ai": {
             "enabled": True,
-            "order": ["groq", "gemini", "openrouter"],   # free tiers only; Cerebras left out (no free tier for this user)
+            "order": ["groq", "gemini", "openrouter", "mistral", "nvidia", "sambanova"],   # free tiers only; Cerebras left out (no free tier for this user)
             "request_timeout_s": 45,
             "max_tool_rounds": 14,
             "providers": {
@@ -62,6 +62,13 @@ def defaults() -> dict[str, Any]:
                              "fast": "llama3.1-8b", "strong": "llama-3.3-70b"},
                 "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                            "fast": "gemini-3.5-flash-lite", "strong": "gemini-3.8-flash"},
+                # Added untested: each is verified with a tool-calling test once you save its key.
+                "mistral": {"base_url": "https://api.mistral.ai/v1",
+                            "fast": "mistral-small-latest", "strong": "mistral-medium-latest"},
+                "nvidia": {"base_url": "https://integrate.api.nvidia.com/v1",
+                           "fast": "meta/llama-3.1-8b-instruct", "strong": "meta/llama-3.3-70b-instruct"},
+                "sambanova": {"base_url": "https://api.sambanova.ai/v1",
+                              "fast": "Meta-Llama-3.1-8B-Instruct", "strong": "Meta-Llama-3.3-70B-Instruct"},
                 "openrouter": {"base_url": "https://openrouter.ai/api/v1",
                                "fast": "meta-llama/llama-3.3-70b-instruct:free",
                                "strong": "meta-llama/llama-3.3-70b-instruct:free"},

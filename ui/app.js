@@ -301,7 +301,7 @@
         if (++ticks % 5) return light();                 // full scan only every 15 s
       }
       try {
-        const [o, st] = await Promise.all([J.get("/api/system?gpu=1"), J.get("/api/status")]);
+        const [o, st, hp] = await Promise.all([J.get("/api/system?gpu=1"), J.get("/api/status"), J.get("/api/providers/health")]);
         if (S.page !== "system") return;
         const g = o.gpu || {}, a = st.automations, ix = st.index;
         $("sys").innerHTML = `
@@ -316,6 +316,10 @@
             <div class="sec"><h2>Top by memory</h2><div class="group"><table class="t"><tr><th>Process</th><th class="num">CPU</th><th class="num">Memory</th></tr>${o.top_memory.map((p) => `<tr><td>${esc(p.name)}</td><td class="num">${p.cpu} %</td><td class="num">${p.mem_mb} MB</td></tr>`).join("")}</table></div></div>
           </div>
           <div class="sec"><h2>Storage</h2><div class="group">${o.disks.map((d) => `<div class="row"><div class="grow"><div class="name">${esc(d.drive)}</div><div class="desc">${d.free_gb} GB free of ${d.total_gb} GB</div>${meter(d.used_percent)}</div><span class="muted">${d.used_percent} %</span></div>`).join("")}</div></div>
+          <div class="sec"><h2>AI capacity</h2><p>${hp.ai_requests_7d && (hp.ai_requests_7d.ok || hp.ai_requests_7d.failed) ? `Last 7 days: ${hp.ai_requests_7d.ok || 0} requests answered, ${hp.ai_requests_7d.failed || 0} failed.` : "No AI requests in the last 7 days."} JARVIS sends each request to the first model with room.</p>
+            <div class="group">${hp.providers.filter((p) => p.has_key).map((p) => p.models.map((m) => `<div class="row"><div class="grow"><div class="name">${esc(p.id)} · ${esc(m.model)}<span class="tag ${p.key_rejected ? "warn" : m.wait_s ? "warn" : "on"}">${p.key_rejected ? "key rejected" : m.wait_s ? "busy " + m.wait_s + "s" : "ready"}</span></div>
+              <div class="desc">${m.tpm_limit ? `${m.tokens_last_minute} of ${m.tpm_limit} tokens this minute · ` : ""}${m.requests_left != null ? `${m.requests_left} requests left today · ` : ""}${m.calls_24h} calls in 24 h, ${m.failed_24h} failed${m.avg_tokens ? ` · ~${m.avg_tokens} tokens per call` : ""}</div></div></div>`).join("")).join("") || `<div class="blank"><strong>No AI keys</strong>Add one in Settings.</div>`}</div>
+            <div class="faint" style="font-size:12px">No key yet: ${esc(hp.providers.filter((p) => !p.has_key).map((p) => p.id).join(", ") || "none")}. Add keys in Settings → AI providers.</div></div>
           <div class="sec"><h2>JARVIS runtime</h2><div class="group">
             <div class="row"><div class="grow"><div class="name">Background core</div><div class="desc">pid ${st.pid} · up ${Math.round(st.uptime_s / 60)} min · window host ${st.ui_host_running ? "open" : "closed"}</div></div><span class="muted">${st.core_memory_mb} MB</span></div>
             <div class="row"><div class="grow"><div class="name">Automations</div><div class="desc">${a.running ? `${a.schedules.length} schedule(s), ${a.watches.length} folder watch(es)` : "Stopped"}${a.schedules.length ? " · next: " + esc(a.schedules.map((s) => s.workflow + " " + new Date(s.next * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })).join(", ")) : ""}</div></div><span class="chip plain">${a.running ? "event-driven" : "off"}</span></div>
@@ -489,7 +493,8 @@
         const out = prov.querySelector("[data-testout]");
         out.style.display = "block"; out.textContent = "Testing…";
         const r = await J.post("/api/providers/test", { provider: prov.dataset.prov });
-        out.innerHTML = r.ok ? `<span style="color:var(--ok)">Working — ${esc(r.model)} answered in ${r.ms} ms</span>` : `<span class="error-text">${esc(r.error)}</span>`;
+        const line = (t) => r[t] ? (r[t].error ? `${t}: ${esc(r[t].model)} — <span class="error-text">${esc(r[t].error)}</span>` : `${t}: ${esc(r[t].model)} — ${r[t].tool_calling ? "can use JARVIS tools" : "<span class=\"error-text\">answers, but cannot use tools</span>"} (${r[t].ms} ms)`) : "";
+        out.innerHTML = (r.ok ? `<span style="color:var(--ok)">Usable.</span> ` : `<span class="error-text">Not usable yet.</span> `) + [line("fast"), line("strong")].filter(Boolean).join(" · ");
       }
     } catch (err) { fail(err); }
   });
