@@ -195,15 +195,17 @@ def test_health_view(rt, ai):
 
 
 # ---------------------------------------------------------------- timed actions, reminders, camera
-def test_timed_action_is_approved_when_scheduled_then_runs_alone(rt):
+def test_timed_action_is_approved_when_scheduled_then_runs_alone(rt, counters):
     from conftest import run
-    t = run(rt, "schedule_action", origin="ai", tool="note_add", args={"text": "timed note"},
-            description="save a note", in_minutes=0.1)
-    assert t["state"] == "awaiting_approval"                       # you approve it now...
+    harmless = run(rt, "schedule_action", origin="ai", tool="note_add", args={"text": "timed note"},
+                   description="save a note", in_minutes=0.1)
+    assert harmless["state"] == "completed"                        # harmless: no approval needed
+    t = run(rt, "schedule_action", origin="ai", tool="t_conseq", args={"tag": "later"},
+            description="risky thing", in_minutes=0.1)
+    assert t["state"] == "awaiting_approval"                       # risky: you approve it now...
     rt.engine.decide(rt.engine.approvals()[0]["id"], True)
-    assert rt.engine.wait(t["id"], 5)["state"] == "completed"
-    assert until(lambda: rt.db.one("SELECT COUNT(*) n FROM memory")["n"] == 1, timeout=15)   # ...and it runs by itself
-    assert rt.engine.approvals() == []
+    assert until(lambda: counters["conseq"]["n"] == 1 and rt.db.one("SELECT COUNT(*) n FROM memory")["n"] == 1, timeout=20)
+    assert rt.engine.approvals() == []                             # ...and it ran without asking again
 
 
 def test_timed_action_rejects_bad_calls(rt):
