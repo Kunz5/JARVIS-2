@@ -2,7 +2,7 @@
 
 A personal execution layer for this Windows laptop: a command palette, a voice, a durable task
 engine with approvals, automations, Google Calendar/Gmail/Drive, a memory that learns how you
-work, and a bridge that lets Claude run real operations here. Reasoning happens in the cloud;
+work, and a bridge that lets external agents run real operations here. Reasoning happens in the cloud;
 no model is loaded locally.
 
 ## Start, stop, control
