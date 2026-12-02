@@ -53,15 +53,36 @@ every tool, write and run its own scripts, press keys, and read web pages.
 | Consequential | run a script or command, send email, overwrite, batch move, type keys, upload | asks, showing exactly what will happen |
 | Destructive | delete (to Recycle Bin), kill a process, delete an event | always asks |
 
-An outside agent (Claude over MCP) must also ask before reading your mail, calendar or Drive.
+An external agent connecting over MCP must also ask before reading your mail, calendar or Drive.
 Agents cannot approve, change settings, or switch JARVIS on. JARVIS cannot modify its own program
 folder or data. Every script that ever ran is kept in `data\scripts`.
 
-## Connect Claude
+## What JARVIS 2 changed
 
-```
-claude mcp add --scope user jarvis -- "D:\JARVIS\.venv\Scripts\python.exe" -m jarvis mcp
-```
+JARVIS 1 was a command-line agent: you opened a terminal, typed a sentence, and
+it resolved that sentence into a Google Calendar, Gmail or Drive call. It worked,
+but it only existed while that terminal was open, and it needed a real GPU to
+think.
+
+JARVIS 2 is not a larger version of that. It is a different kind of program.
+
+| | JARVIS 1 | JARVIS 2 |
+|---|---|---|
+| **How you reach it** | a terminal you have to open first | always resident: `Ctrl+Shift+Space` palette, push-to-talk voice, hands-free on a double clap, tray icon, `Win+R` |
+| **Where it thinks** | a local model on the GPU — unusable on CPU | hosted providers in rotation, so it runs on a laptop with no GPU at all |
+| **If a provider fails** | the request fails | capacity-aware routing picks a provider with headroom, splits the request smaller, and waits and resumes rather than losing the task; retired models are detected and replaced |
+| **A long task** | lives and dies with the process | a durable engine — state is written to disk *before* it acts, so a crash or a reboot comes back exactly as you left it, with tasks kept as *paused* |
+| **Permissions** | three levels, keyed on the tool name | four tiers — read, reversible, consequential, destructive — showing exactly what will happen before it happens |
+| **Does it do things on its own** | no | automations and triggers, including an always-on-top reminder card with snooze, actions that run at a set time, and a camera snapshot |
+| **Memory** | nearest-neighbour recall over a vector store | facts and preferences you can review and delete, which app you work in and for how long (titles only, 45 days, local), the suggestion you pick ranked first next time, and solved multi-step tasks saved as reusable workflows |
+| **Away from the laptop** | nothing | a private Telegram bot as a phone bridge — ask from your phone, have files sent to it |
+| **Off** | close the terminal | **OFF means off.** Tasks stop, automations stop, the microphone closes, and no network request can be made. Nothing resumes on its own |
+| **Tests** | 69 | 92, plus live checks for voice, resources and memory |
+
+The honest summary: version 1 proved that a sentence could become a calendar
+event without a cloud subscription. Version 2 is the part that was actually
+hard — making it always there, making it survive being interrupted, and making
+it safe enough to leave running.
 
 ## Where things are
 
@@ -71,8 +92,7 @@ D:\JARVIS\jarvis\           the program         D:\JARVIS\ui\        the interfa
 D:\JARVIS\original-backup\  your first JARVIS   D:\JARVIS\tests\     92 automated tests + live checks
 ```
 
-Data lives next to the code on purpose: apps packaged for the Microsoft Store (including the
-Claude desktop app) get their AppData writes redirected to a private copy, which would give
+Data lives next to the code on purpose: apps packaged for the Microsoft Store get their AppData writes redirected to a private copy, which would give
 JARVIS two different memories depending on who launched it.
 
 ```
@@ -81,3 +101,8 @@ JARVIS two different memories depending on who launched it.
 .venv\Scripts\python tests\check_voice.py          # silent check of speech, transcription, wake word
 .venv\Scripts\python tests\check_brain.py          # live memory + conversation check (uses the cloud model)
 ```
+
+---
+
+JARVIS 1 — the original command-line version, its architecture write-up and its
+test suite — is still here: **[github.com/Kunz5/jarvis](https://github.com/Kunz5/jarvis)**
